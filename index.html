@@ -1,17 +1,343 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AirfoilMadeEasy</title>
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-</head>
-<body>
-    <div id="root"></div>
-    <script type="text/babel" src="app.js"></script>
-</body>
-</html>
+import React, { useState, useEffect, useRef } from 'react';
+import { Play, Pause, RotateCcw } from 'lucide-react';
+
+const AirfoilSimulator = () => {
+  const canvasRef = useRef(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [params, setParams] = useState({
+    angleOfAttack: 5,
+    headwind: 50,
+    tailwind: 0,
+    flapDeflection: 0,
+    slatDeflection: 0
+  });
+  const [lift, setLift] = useState(0);
+  const animationRef = useRef(null);
+  const particlesRef = useRef([]);
+
+  const generateAirfoil = () => {
+    const points = [];
+    const chordLength = 300;
+    
+    for (let i = 0; i <= 100; i++) {
+      const x = (i / 100) * chordLength;
+      const xNorm = x / chordLength;
+      const t = 0.12;
+      const yt = 5 * t * chordLength * (0.2969 * Math.sqrt(xNorm) - 0.1260 * xNorm - 0.3516 * Math.pow(xNorm, 2) + 0.2843 * Math.pow(xNorm, 3) - 0.1015 * Math.pow(xNorm, 4));
+      let yc = 0;
+      if (xNorm < 0.4) {
+        yc = (0.04 / 0.16) * (2 * 0.4 * xNorm - Math.pow(xNorm, 2)) * chordLength;
+      } else {
+        yc = (0.04 / 0.36) * ((1 - 2 * 0.4) + 2 * 0.4 * xNorm - Math.pow(xNorm, 2)) * chordLength;
+      }
+      points.push({ x, yu: yc + yt, yl: yc - yt });
+    }
+    return points;
+  };
+
+  const rotatePoint = (x, y, cx, cy, angle) => {
+    const rad = (angle * Math.PI) / 180;
+    return {
+      x: Math.cos(rad) * (x - cx) - Math.sin(rad) * (y - cy) + cx,
+      y: Math.sin(rad) * (x - cx) + Math.cos(rad) * (y - cy) + cy
+    };
+  };
+
+  const calculateLift = () => {
+    const { angleOfAttack, headwind, tailwind, flapDeflection, slatDeflection } = params;
+    const velocity = headwind - tailwind;
+    const effectiveAoA = angleOfAttack + (flapDeflection * 0.3) + (slatDeflection * 0.2);
+    const Cl = 0.4 + 0.11 * effectiveAoA;
+    const liftForce = 0.5 * 1.225 * Math.pow(velocity, 2) * Cl;
+    setLift(liftForce);
+  };
+
+  const initParticles = () => {
+    particlesRef.current = Array.from({ length: 150 }, () => ({
+      x: Math.random() * 100,
+      y: Math.random() * 500,
+      baseY: 100 + Math.random() * 300,
+      speed: 1 + Math.random() * 2
+    }));
+  };
+
+  const drawAirfoil = (ctx) => {
+    const { angleOfAttack, flapDeflection, slatDeflection } = params;
+    const points = generateAirfoil();
+    const centerX = 400;
+    const centerY = 250;
+    ctx.clearRect(0, 0, 800, 500);
+
+    const velocity = params.headwind - params.tailwind;
+    particlesRef.current.forEach(p => {
+      p.x += (velocity / 20) * p.speed;
+      if (p.x > 850) {
+        p.x = -50;
+        p.baseY = 100 + Math.random() * 300;
+      }
+      
+      const dist = Math.abs(p.y - centerY);
+      const influence = Math.max(0, 1 - dist / 150);
+      if (p.x > centerX - 200 && p.x < centerX + 150) {
+        const relX = (p.x - centerX + 200) / 350;
+        const angleRad = (angleOfAttack * Math.PI) / 180;
+        const deflection = (p.y < centerY ? -1 : 1) * influence * 30 * Math.sin(relX * Math.PI) * (1 + angleRad * 3 + flapDeflection * 0.05);
+        p.y = p.baseY + deflection;
+      }
+      
+      ctx.fillStyle = `rgba(100,150,255,${0.4 + influence * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    ctx.save();
+    ctx.translate(centerX, centerY);
+    
+    const slatEnd = Math.floor(points.length * 0.15);
+    const flapStart = Math.floor(points.length * 0.70);
+    const slatPivot = points[slatEnd];
+    const slatPivotY = -(slatPivot.yu + slatPivot.yl) / 2;
+    const flapPivot = points[flapStart];
+    const flapPivotY = -(flapPivot.yu + flapPivot.yl) / 2;
+
+    const drawSection = (start, end, deflection, pivotX, pivotY, color) => {
+      ctx.beginPath();
+      ctx.fillStyle = color;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      
+      for (let i = start; i <= end; i++) {
+        const r1 = rotatePoint(points[i].x, -points[i].yu, pivotX, pivotY, deflection);
+        const r2 = rotatePoint(r1.x, r1.y, 0, 0, angleOfAttack);
+        if (i === start) ctx.moveTo(r2.x, r2.y);
+        else ctx.lineTo(r2.x, r2.y);
+      }
+      for (let i = end; i >= start; i--) {
+        const r1 = rotatePoint(points[i].x, -points[i].yl, pivotX, pivotY, deflection);
+        const r2 = rotatePoint(r1.x, r1.y, 0, 0, angleOfAttack);
+        ctx.lineTo(r2.x, r2.y);
+      }
+      
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    drawSection(0, slatEnd, -slatDeflection, slatPivot.x, slatPivotY, slatDeflection > 0 ? '#e74c3c' : '#34495e');
+    drawSection(slatEnd, flapStart, 0, 0, 0, '#2c3e50');
+    drawSection(flapStart, points.length - 1, flapDeflection, flapPivot.x, flapPivotY, flapDeflection > 0 ? '#3498db' : '#34495e');
+
+    const liftScale = Math.min(lift / 2, 150);
+    ctx.strokeStyle = '#27ae60';
+    ctx.fillStyle = '#27ae60';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -liftScale);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -liftScale);
+    ctx.lineTo(-8, -liftScale + 15);
+    ctx.lineTo(8, -liftScale + 15);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = '#2c3e50';
+    ctx.font = '14px Arial';
+    ctx.fillText(`Lift: ${lift.toFixed(2)} N`, 20, 30);
+    ctx.fillText(`AoA: ${angleOfAttack}°`, 20, 50);
+    ctx.fillText(`Velocity: ${velocity} m/s`, 20, 70);
+  };
+
+  const animate = () => {
+    if (!canvasRef.current) return;
+    drawAirfoil(canvasRef.current.getContext('2d'));
+    if (isAnimating) animationRef.current = requestAnimationFrame(animate);
+  };
+
+  useEffect(() => {
+    initParticles();
+    calculateLift();
+    if (canvasRef.current) drawAirfoil(canvasRef.current.getContext('2d'));
+  }, []);
+
+  useEffect(() => {
+    calculateLift();
+  }, [params]);
+
+  useEffect(() => {
+    if (isAnimating) animate();
+    else if (animationRef.current) cancelAnimationFrame(animationRef.current);
+    return () => {
+      if (animationRef.current) cancelAnimationFrame(animationRef.current);
+    };
+  }, [isAnimating, params]);
+
+  const handleReset = () => {
+    setParams({ angleOfAttack: 5, headwind: 50, tailwind: 0, flapDeflection: 0, slatDeflection: 0 });
+    initParticles();
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-8">
+      <div className="max-w-7xl mx-auto">
+        <div className="text-center mb-8">
+          <h1 className="text-4xl font-bold text-gray-800 mb-2">AirfoilMadeEasy</h1>
+          <p className="text-gray-600">NACA 4412 Airfoil Flow Simulator</p>
+        </div>
+        
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="bg-white rounded-lg shadow-lg p-6 space-y-4">
+            <h2 className="text-xl font-bold text-gray-800 mb-4">Flight Parameters</h2>
+            
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Angle of Attack: {params.angleOfAttack}°
+              </label>
+              <input
+                type="range"
+                min="-15"
+                max="20"
+                step="0.5"
+                value={params.angleOfAttack}
+                onChange={(e) => setParams(p => ({ ...p, angleOfAttack: parseFloat(e.target.value) }))}
+                className="w-full"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Headwind: {params.headwind} m/s
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="1"
+                value={params.headwind}
+                onChange={(e) => setParams(p => ({ ...p, headwind: parseFloat(e.target.value) }))}
+                className="w-full"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Tailwind: {params.tailwind} m/s
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="50"
+                step="1"
+                value={params.tailwind}
+                onChange={(e) => setParams(p => ({ ...p, tailwind: parseFloat(e.target.value) }))}
+                className="w-full"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Flap Deflection: {params.flapDeflection}°
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="30"
+                step="1"
+                value={params.flapDeflection}
+                onChange={(e) => setParams(p => ({ ...p, flapDeflection: parseFloat(e.target.value) }))}
+                className="w-full"
+              />
+            </div>
+            
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Slat Deflection: {params.slatDeflection}°
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="25"
+                step="1"
+                value={params.slatDeflection}
+                onChange={(e) => setParams(p => ({ ...p, slatDeflection: parseFloat(e.target.value) }))}
+                className="w-full"
+              />
+            </div>
+            
+            <div className="pt-4 flex gap-2">
+              <button
+                onClick={() => setIsAnimating(!isAnimating)}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded flex items-center justify-center gap-2"
+              >
+                {isAnimating ? <Pause size={18} /> : <Play size={18} />}
+                {isAnimating ? 'Pause' : 'Start'}
+              </button>
+              <button
+                onClick={handleReset}
+                className="bg-gray-600 hover:bg-gray-700 text-white font-semibold py-2 px-4 rounded"
+              >
+                <RotateCcw size={18} />
+              </button>
+            </div>
+            
+            <div className="mt-6 p-4 bg-green-50 rounded-lg border border-green-200">
+              <h3 className="font-bold text-green-800 mb-2">Calculated Lift</h3>
+              <p className="text-3xl font-bold text-green-600">{lift.toFixed(2)} N</p>
+              <p className="text-sm text-gray-600 mt-2">
+                Effective Velocity: {params.headwind - params.tailwind} m/s
+              </p>
+            </div>
+          </div>
+          
+          <div className="lg:col-span-2 bg-white rounded-lg shadow-lg p-6">
+            <h2 className="text-xl font-bold text-gray-800 mb-4">2D Airflow Visualization</h2>
+            <canvas
+              ref={canvasRef}
+              width={800}
+              height={500}
+              className="border border-gray-300 rounded w-full"
+            />
+            
+            <div className="mt-4 grid grid-cols-2 gap-4 text-sm">
+              <div className="bg-blue-50 p-3 rounded">
+                <p className="font-semibold text-blue-800">Blue Particles</p>
+                <p className="text-gray-600">Airflow streamlines</p>
+              </div>
+              <div className="bg-green-50 p-3 rounded">
+                <p className="font-semibold text-green-800">Green Arrow</p>
+                <p className="text-gray-600">Lift force direction & magnitude</p>
+              </div>
+              <div className="bg-red-50 p-3 rounded">
+                <p className="font-semibold text-red-800">Red Section (Slat)</p>
+                <p className="text-gray-600">Leading edge device</p>
+              </div>
+              <div className="bg-blue-50 p-3 rounded border-2 border-blue-400">
+                <p className="font-semibold text-blue-800">Blue Section (Flap)</p>
+                <p className="text-gray-600">Trailing edge device</p>
+              </div>
+            </div>
+
+            <div className="mt-6 p-4 bg-yellow-50 rounded-lg border border-yellow-200">
+              <p className="text-sm text-gray-700">
+                <strong>Note:</strong> For the complete version with 3D view, download the full HTML code below and upload to GitHub.
+              </p>
+            </div>
+          </div>
+        </div>
+        
+        <div className="mt-8 text-center">
+          <div className="bg-white rounded-lg shadow-lg p-4 inline-block">
+            <p className="text-gray-700 text-sm">
+              Created by <span className="font-bold text-blue-600">Prabhsher Singh</span> and <span className="font-bold text-blue-600">Gaurav Makam</span> with <span className="font-semibold text-gray-800">Claude</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default AirfoilSimulator;
